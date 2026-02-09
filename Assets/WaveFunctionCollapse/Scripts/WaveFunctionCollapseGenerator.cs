@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Sirenix.OdinInspector;
 using UnityEngine;
 
 namespace WaveFunctionCollapse
@@ -9,8 +10,8 @@ namespace WaveFunctionCollapse
     {
         [Header("Setup")]
         [SerializeField] private TileSet tileSet;
-        [SerializeField, Min(1)] private int width = 10;
-        [SerializeField, Min(1)] private int height = 10;
+        [SerializeField, Min(1)] public int width = 10;
+        [SerializeField, Min(1)] public int height = 10;
         [SerializeField] private float tileSpacing = 1f;
         [SerializeField] private Vector3 origin = Vector3.zero;
         [SerializeField] private Transform parentForTiles;
@@ -20,6 +21,19 @@ namespace WaveFunctionCollapse
         [SerializeField] private bool clearPrevious = true;
         [SerializeField] private bool useSeed;
         [SerializeField] private int seed;
+
+        [Header("Path Rules")]
+        [SerializeField] private bool avoidPath2x2 = true;
+        [SerializeField] private string pathTileId = "Path";
+        [SerializeField, Range(1, 10)] private int maxAttempts = 3;
+
+        [ShowInInspector, ReadOnly]
+        private string[,] currentBoard;
+
+        [ShowInInspector, ReadOnly]
+        private readonly List<string> boardPreviewRows = new List<string>();
+
+        public string[,] CurrentBoard => currentBoard;
 
         private readonly List<GameObject> spawnedTiles = new List<GameObject>();
 
@@ -31,6 +45,12 @@ namespace WaveFunctionCollapse
             }
         }
 
+        [Button("Regenerate", ButtonSizes.Large), DisableInEditorMode, GUIColor(0.3f, 0.8f, 1f)]
+        private void RegenerateButton()
+        {
+            TryGenerate();
+        }
+
         [ContextMenu("Generate Wave Function Collapse")]
         public void GenerateFromContextMenu()
         {
@@ -40,6 +60,7 @@ namespace WaveFunctionCollapse
         public bool TryGenerate()
         {
             ClearSpawned();
+            ClearBoardState();
 
             if (!TryBuildRuleBook(out var rules, out var error))
             {
@@ -47,15 +68,34 @@ namespace WaveFunctionCollapse
                 return false;
             }
 
-            var random = useSeed ? new System.Random(seed) : new System.Random();
-            if (!RunCollapse(rules, random, out var collapsed))
+            int pathTileIndex = GetTileIndex(rules, pathTileId);
+            bool checkPathClusters = avoidPath2x2 && pathTileIndex >= 0;
+
+            for (int attempt = 0; attempt < Mathf.Max(1, maxAttempts); attempt++)
             {
-                Debug.LogError("Wave Function Collapse could not find a valid solution.", this);
-                return false;
+                int attemptSeed = useSeed ? seed + attempt : Environment.TickCount ^ Guid.NewGuid().GetHashCode();
+                var random = new System.Random(attemptSeed);
+
+                if (!RunCollapse(rules, random, out var collapsed))
+                {
+                    continue;
+                }
+
+                if (checkPathClusters && HasPath2x2(collapsed, pathTileIndex))
+                {
+                    // Retry with a new seed to try to avoid blocky path patches.
+                    continue;
+                }
+
+                SpawnResult(rules, collapsed);
+                SetBoardState(rules, collapsed);
+                return true;
             }
 
-            SpawnResult(rules, collapsed);
-            return true;
+            Debug.LogError("Wave Function Collapse could not find a valid solution" +
+                           (checkPathClusters ? " without 2x2 path clusters." : "."),
+                this);
+            return false;
         }
 
         private bool TryBuildRuleBook(out List<TileRule> rules, out string error)
@@ -388,6 +428,75 @@ namespace WaveFunctionCollapse
         private Vector2Int IndexToCoord(int index)
         {
             return new Vector2Int(index % width, index / width);
+        }
+
+        private void SetBoardState(IReadOnlyList<TileRule> rules, IReadOnlyList<int> collapsed)
+        {
+            currentBoard = new string[width, height];
+            boardPreviewRows.Clear();
+
+            for (int y = 0; y < height; y++)
+            {
+                var rowNames = new List<string>();
+                for (int x = 0; x < width; x++)
+                {
+                    int idx = collapsed[CoordToIndex(new Vector2Int(x, y))];
+                    string id = rules[idx].id;
+                    currentBoard[x, y] = id;
+                    rowNames.Add(id);
+                }
+                boardPreviewRows.Add(string.Join(", ", rowNames));
+            }
+        }
+
+        private void ClearBoardState()
+        {
+            currentBoard = null;
+            boardPreviewRows.Clear();
+        }
+
+        private int GetTileIndex(IReadOnlyList<TileRule> rules, string id)
+        {
+            if (string.IsNullOrWhiteSpace(id))
+            {
+                return -1;
+            }
+
+            for (int i = 0; i < rules.Count; i++)
+            {
+                if (string.Equals(rules[i].id, id, StringComparison.OrdinalIgnoreCase))
+                {
+                    return i;
+                }
+            }
+
+            return -1;
+        }
+
+        private bool HasPath2x2(IReadOnlyList<int> collapsed, int pathIndex)
+        {
+            if (pathIndex < 0)
+            {
+                return false;
+            }
+
+            for (int y = 0; y < height - 1; y++)
+            {
+                for (int x = 0; x < width - 1; x++)
+                {
+                    int a = collapsed[CoordToIndex(new Vector2Int(x, y))];
+                    int b = collapsed[CoordToIndex(new Vector2Int(x + 1, y))];
+                    int c = collapsed[CoordToIndex(new Vector2Int(x, y + 1))];
+                    int d = collapsed[CoordToIndex(new Vector2Int(x + 1, y + 1))];
+
+                    if (a == pathIndex && b == pathIndex && c == pathIndex && d == pathIndex)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
         }
     }
 
